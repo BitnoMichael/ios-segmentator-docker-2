@@ -12,6 +12,7 @@ and infers the jaw from the file name. This helper
 The OBJ path is printed on stdout (logs go to stderr) so the entrypoint can
 capture it.
 """
+from __future__ import annotations  # py3.8: keep PEP 585 / PEP 604 annotations unevaluated
 
 import argparse
 import re
@@ -54,11 +55,68 @@ def load_mesh(path: Path) -> trimesh.Trimesh:
     return mesh
 
 
-def detect_jaw(path: Path, fallback: str) -> str:
+def detect_jaw(path: Path) -> str | None:
     for jaw, pattern in JAW_PATTERNS.items():
         if pattern.search(path.stem):
             return jaw
-    return fallback
+    return None
+
+
+def jaw_from_geometry(vertices: np.ndarray, cell: float = 2.0) -> tuple[str, float, int]:
+    """Decide the jaw from the shape of the arch, not from the file name.
+
+    An upper scan is closed by the palate, so the area enclosed by the dental
+    arch is covered by surface; a mandible has nothing inside the horseshoe. The
+    score is the fraction of the deep interior (inside the arch, away from the
+    surface) that carries geometry: ~1 for an upper jaw, ~0 for a lower one.
+    Returns ``(jaw, score, interior_cells)``, with ``jaw = "unknown"`` when too
+    little of the arch is enclosed to tell.
+    """
+    flat = vertices[:, :2]
+    origin = flat.min(axis=0)
+    ix = ((flat[:, 0] - origin[0]) // cell).astype(np.int64)
+    iy = ((flat[:, 1] - origin[1]) // cell).astype(np.int64)
+    ny, nx = int(iy.max()) + 1, int(ix.max()) + 1
+    occupied = np.zeros((ny, nx), dtype=bool)
+    occupied[iy, ix] = True
+
+    # everything between the outermost occupied cells of each row/column
+    enclosed = np.zeros_like(occupied)
+    for row in range(ny):
+        cols = np.where(occupied[row])[0]
+        if cols.size:
+            enclosed[row, cols.min():cols.max() + 1] = True
+    for col in range(nx):
+        rows = np.where(occupied[:, col])[0]
+        if rows.size:
+            enclosed[rows.min():rows.max() + 1, col] = True
+
+    def erode(mask: np.ndarray) -> np.ndarray:
+        out = mask.copy()
+        out[1:, :] &= mask[:-1, :]
+        out[:-1, :] &= mask[1:, :]
+        out[:, 1:] &= mask[:, :-1]
+        out[:, :-1] &= mask[:, 1:]
+        out[0, :] = out[-1, :] = False
+        out[:, 0] = out[:, -1] = False
+        return out
+
+    interior = erode(enclosed)
+    near = occupied.copy()
+    for _ in range(2):  # keep the band along the arch itself out of the test
+        grown = near.copy()
+        grown[1:, :] |= near[:-1, :]
+        grown[:-1, :] |= near[1:, :]
+        grown[:, 1:] |= near[:, :-1]
+        grown[:, :-1] |= near[:, 1:]
+        near = grown
+    interior &= ~near
+
+    cells = int(interior.sum())
+    if cells < 20:
+        return "unknown", 0.0, cells
+    score = float((occupied & interior).sum() / cells)
+    return ("upper" if score >= 0.5 else "lower"), score, cells
 
 
 def mirror_asymmetry(values: np.ndarray) -> float:
@@ -130,8 +188,9 @@ def main() -> int:
     parser.add_argument("--input", required=True, help="scan file: .stl, .ply or .obj")
     parser.add_argument("--out", required=True, help="root of the TGN input tree")
     parser.add_argument("--jaw", default="auto", choices=["auto", "upper", "lower"],
-                        help="jaw of the scan; 'auto' reads it from the file name and "
-                             "falls back to --default-jaw")
+                        help="jaw of the scan; 'auto' decides from the geometry "
+                             "(the palate closes the arch), then from the file name, "
+                             "then from --default-jaw")
     parser.add_argument("--default-jaw", default="upper", choices=["upper", "lower"])
     parser.add_argument("--case-name", default=None, help="override the case directory name")
     parser.add_argument("--up-axis", default="auto", choices=["auto", "x", "y", "z", "none"],
@@ -143,7 +202,6 @@ def main() -> int:
     if not src.is_file():
         raise SystemExit(f"input not found: {src}")
 
-    jaw = args.jaw if args.jaw != "auto" else detect_jaw(src, args.default_jaw)
     mesh = load_mesh(src)
     # The pipeline runs furthest-point-sampling down to 24k points and raises on
     # smaller meshes, so a coarse scan is subdivided until it is large enough.
@@ -155,6 +213,24 @@ def main() -> int:
 
     vertices = reorient(np.asarray(mesh.vertices, dtype=np.float64), args.up_axis, args.flip_y)
     faces = np.asarray(mesh.faces, dtype=np.int64)
+
+    name_jaw = detect_jaw(src)
+    if args.jaw != "auto":
+        jaw = args.jaw
+        log(f"jaw={jaw} (forced on the command line, the file name says {name_jaw})")
+    else:
+        geom_jaw, score, cells = jaw_from_geometry(vertices)
+        if geom_jaw == "unknown":
+            jaw = name_jaw or args.default_jaw
+            log(f"jaw={jaw} (too little of the arch is enclosed to test for a palate; "
+                f"using the file name, which says {name_jaw})")
+        else:
+            jaw = geom_jaw
+            note = ""
+            if name_jaw not in (None, jaw):
+                note = (f"; the file name says {name_jaw}, geometry wins "
+                        "(--jaw upper|lower overrides)")
+            log(f"jaw={jaw} (palate occupancy {score:.2f} over {cells} interior cells{note})")
 
     case = args.case_name or src.stem
     # upstream does ``basename.split('.')[0].split('_')`` and unpacks exactly two

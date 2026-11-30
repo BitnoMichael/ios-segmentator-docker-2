@@ -27,6 +27,9 @@ JAW="${JAW:-auto}"
 UP_AXIS="${UP_AXIS:-auto}"
 FLIP_Y="${FLIP_Y:-0}"
 SPLIT="${SPLIT:-1}"
+JOIN_DISTANCE="${JOIN_DISTANCE:-1.5}"
+MIN_FACES="${MIN_FACES:-150}"
+MIN_PIECE="${MIN_PIECE:-3.0}"
 CASE_FILE="${CASE:-}"
 EXTRA_ARGS=()
 
@@ -53,12 +56,15 @@ Options:
                      Z and picks the less symmetric axis as the arch direction
   --flip-y           mirror the arch direction (swaps quadrant numbering)
   --no-split         do not write per-tooth STL files
+  --join-distance MM merge instances of one FDI closer than this (default 1.5)
+  --min-faces N      drop tooth pieces with fewer faces (default 150)
+  --min-piece MM     drop tooth pieces whose bbox diagonal is under this (default 3.0)
   --ckpt_dir DIR     directory with the *.h5 checkpoints (default /app/tgn/ckpts)
   --help             this message
 
 Environment:
   CASE, SAVE_PATH, OUTPUT_DIR, MODEL, JAW, UP_AXIS, FLIP_Y, SPLIT, CKPT_DIR,
-  HF_UPLOAD_REPO, HF_UPLOAD_PATH, HF_TOKEN
+  JOIN_DISTANCE, MIN_FACES, MIN_PIECE, HF_UPLOAD_REPO, HF_UPLOAD_PATH, HF_TOKEN
 EOF
 }
 
@@ -72,6 +78,9 @@ while [[ $# -gt 0 ]]; do
         --flip-y|--flip_y) FLIP_Y=1; shift ;;
         --no-split|--no_split) SPLIT=0; shift ;;
         --split) SPLIT=1; shift ;;
+        --join-distance|--join_distance) JOIN_DISTANCE="$2"; shift 2 ;;
+        --min-faces|--min_faces) MIN_FACES="$2"; shift 2 ;;
+        --min-piece|--min_piece) MIN_PIECE="$2"; shift 2 ;;
         --ckpt_dir|--ckpt-dir|--checkpoints) CKPT_DIR="$2"; shift 2 ;;
         selftest) exec /usr/local/bin/toothgroup-selftest ;;
         bash|sh|python|python3) exec "$@" ;;
@@ -175,6 +184,18 @@ python "$MODEL_SCRIPT" \
     --input_path "$input_root" \
     --save_path "$json_root" \
     ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
+
+# --- clean up over-segmentation ---------------------------------------------------
+echo "[entrypoint] postprocess : join ${JOIN_DISTANCE} mm, drop < ${MIN_PIECE} mm / ${MIN_FACES} faces"
+for obj in "${objs[@]}"; do
+    stem="$(basename "${obj%.obj}")"
+    json="${json_root}/${stem}.json"
+    [[ -s "$json" ]] || continue
+    python "${SCRIPT_DIR}/postprocess_labels.py" \
+        --mesh "$obj" --json "$json" --out "$json" \
+        --join-distance "$JOIN_DISTANCE" --min-faces "$MIN_FACES" --min-piece "$MIN_PIECE" \
+        || echo "[entrypoint] WARNING: postprocessing failed for $stem, keeping the raw prediction" >&2
+done
 
 # --- render results --------------------------------------------------------------
 failed=0
