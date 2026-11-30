@@ -49,8 +49,8 @@ Options:
                      falls back to upper
   --up-axis auto|x|y|z|none
                      how to reach the challenge frame (X across the arch,
-                     Y along it, Z height); auto derives it from the bounding
-                     box (longest axis -> Y, smallest -> Z)
+                     Y along it, Z height); auto returns the smallest extent to
+                     Z and picks the less symmetric axis as the arch direction
   --flip-y           mirror the arch direction (swaps quadrant numbering)
   --no-split         do not write per-tooth STL files
   --ckpt_dir DIR     directory with the *.h5 checkpoints (default /app/tgn/ckpts)

@@ -61,21 +61,46 @@ def detect_jaw(path: Path, fallback: str) -> str:
     return fallback
 
 
+def mirror_asymmetry(values: np.ndarray) -> float:
+    """How lopsided a coordinate distribution is about the middle of its range.
+
+    The axis across a dental arch is roughly mirror-symmetric (left/right), while
+    the axis along the arch is not (narrow and dense at the front, wide at the
+    back), so the larger score marks the arch direction.
+    """
+    centre = (float(values.min()) + float(values.max())) / 2.0
+    hist, _ = np.histogram(values - centre, bins=61)
+    return float(np.abs(hist - hist[::-1]).sum() / max(int(hist.sum()), 1))
+
+
 def reorient(vertices: np.ndarray, mode: str, flip_y: bool) -> np.ndarray:
     """Return vertices in the frame the challenge data uses: X = across the
     arch, Y = front-to-back (the arch direction), Z = occlusal height.
 
-    ``auto`` infers that frame from the bounding box: for an intra-oral scan the
-    arch length is the largest extent, the height the smallest, and the arch
-    width everything in between. The Y sign (front vs back) cannot be recovered
-    from the geometry, hence ``--flip-y``.
+    ``auto`` infers that frame from the geometry: the height is the smallest
+    extent, and of the two remaining axes the arch direction is the less
+    symmetric one (an arch is symmetric only across the midline). Falling back to
+    the largest extent only when the two are equally lopsided, because a wide
+    scan can be deeper than it is wide and then the largest extent is the
+    across-arch axis. The Y sign (front vs back) cannot be recovered from the
+    geometry, hence ``--flip-y``.
     """
     if mode == "none":
         out = vertices.copy()
     elif mode == "auto":
         extents = vertices.max(axis=0) - vertices.min(axis=0)
         small, mid, large = (int(a) for a in np.argsort(extents))
-        out = vertices[:, [mid, large, small]].copy()
+        asym_mid = mirror_asymmetry(vertices[:, mid])
+        asym_large = mirror_asymmetry(vertices[:, large])
+        if abs(asym_mid - asym_large) < 0.05:
+            arch, across = large, mid
+        elif asym_mid > asym_large:
+            arch, across = mid, large
+        else:
+            arch, across = large, mid
+        log(f"auto axes: Y<-{arch} (asym {max(asym_mid, asym_large):.2f}), "
+            f"X<-{across} (asym {min(asym_mid, asym_large):.2f}), Z<-{small}")
+        out = vertices[:, [across, arch, small]].copy()
     else:
         src = {"x": 0, "y": 1, "z": 2}[mode]
         if src == 1:
