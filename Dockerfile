@@ -114,7 +114,7 @@ RUN pip install "typing-extensions==4.12.2" \
 # --- compiled pointops extension ----------------------------------------------
 COPY --from=builder /wheels /wheels
 RUN pip install --no-deps /wheels/*.whl \
-    && python -c "import pointops_cuda; print('pointops_cuda ok')" \
+    && python -c "import torch, pointops_cuda; print('pointops_cuda ok')" \
     && rm -rf /wheels
 
 # --- model code + weights + helpers -------------------------------------------
@@ -124,7 +124,7 @@ COPY entrypoint.sh /usr/local/bin/toothgroup-entrypoint
 COPY selftest.sh /usr/local/bin/toothgroup-selftest
 RUN chmod +x /usr/local/bin/toothgroup-entrypoint /usr/local/bin/toothgroup-selftest \
     && cd /app/tgn \
-    && python -c "from external_libs.pointops.functions import pointops; \
+    && python -c "import torch; from external_libs.pointops.functions import pointops; \
 print('pointops python api ok:', pointops.furthestsampling.__module__)" \
     && find /app -name "__pycache__" -type d -prune -exec rm -rf {} + \
     && rm -rf /root/.cache
