@@ -1,0 +1,79 @@
+name: Build and publish ToothGroupNetwork image
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Image tag to push (empty = branch name)"
+        required: false
+        default: ""
+
+env:
+  IMAGE_NAME: ${{ vars.IMAGE_NAME || 'toothgroupnetwork' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write          # push to ghcr.io
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # ghcr.io/<owner>/<image> — owner must be lowercase
+      - name: Resolve ghcr image name
+        id: ghcr
+        run: |
+          owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          echo "image=ghcr.io/${owner}/${{ env.IMAGE_NAME }}" >> "$GITHUB_OUTPUT"
+
+      # ---- pull request: build only, do not push -----------------------------
+      - name: Build (pull request only)
+        if: ${{ github.event_name == 'pull_request' }}
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          platforms: linux/amd64
+          tags: ${{ steps.ghcr.outputs.image }}:pr-${{ github.event.number }}
+          cache-from: type=gha,scope=tgn
+          cache-to: type=gha,mode=max,scope=tgn
+
+      # ---- ghcr.io (no secrets needed, uses the automatic GITHUB_TOKEN) ------
+      - name: Log in to ghcr.io
+        if: ${{ github.event_name != 'pull_request' }}
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push to ghcr.io
+        if: ${{ github.event_name != 'pull_request' }}
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64
+          tags: |
+            ${{ steps.ghcr.outputs.image }}:${{ github.sha }}
+            ${{ steps.ghcr.outputs.image }}:${{ inputs.tag || github.ref_name }}
+            ${{ steps.ghcr.outputs.image }}:latest
+          cache-from: type=gha,scope=tgn
+          cache-to: type=gha,mode=max,scope=tgn
+
+      - name: Image summary
+        if: ${{ github.event_name != 'pull_request' }}
+        run: |
+          echo "::notice title=Image published::${{ steps.ghcr.outputs.image }}:${{ inputs.tag || github.ref_name }}"
+          echo "::notice title=Package visibility::Set the package to public: https://github.com/users/${{ github.repository_owner }}/packages/container/${{ env.IMAGE_NAME }}/settings"

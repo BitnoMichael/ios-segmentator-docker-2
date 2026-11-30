@@ -1,0 +1,12 @@
+.git
+.gitignore
+.github
+data
+out
+*.stl
+*.ply
+*.obj
+*.png
+*.zip
+__pycache__
+*.pyc

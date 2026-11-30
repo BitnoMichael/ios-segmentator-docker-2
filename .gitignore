@@ -1,0 +1,10 @@
+data/
+out/
+__pycache__/
+*.pyc
+*.stl
+*.ply
+*.obj
+*.png
+*.zip
+.env
