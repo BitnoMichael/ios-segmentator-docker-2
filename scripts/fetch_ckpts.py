@@ -8,6 +8,7 @@ challenge). The archive unpacks into a ``ckpts/`` directory with ``.h5`` files
 
 Usage: python fetch_ckpts.py --dest /app/tgn/ckpts
 """
+from __future__ import annotations  # py3.8: keep PEP 585 annotations unevaluated
 
 import argparse
 import os
