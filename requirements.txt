@@ -7,6 +7,6 @@ trimesh==4.4.9
 matplotlib==3.7.5
 easydict==1.13
 termcolor==2.4.0
-multimethod==1.11.2
+multimethod==1.10   # py3.8-compatible (1.11+ needs >=3.9)
 huggingface_hub==0.25.2
 gdown==5.2.0
