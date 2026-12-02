@@ -7,7 +7,9 @@ and infers the jaw from the file name. This helper
 * loads the mesh with trimesh (vertex order preserved),
 * optionally re-orients it so the arch runs along +Y (upstream normalises every
   coordinate by the Y extent, so Y has to be the arch direction),
-* writes a plain ``v``/``f`` OBJ.
+* writes a plain ``v``/``f`` OBJ and a ``.meta.json`` with the transform it
+  applied, so the prediction can be moved back into the frame of the original
+  scan.
 
 The OBJ path is printed on stdout (logs go to stderr) so the entrypoint can
 capture it.
@@ -15,6 +17,7 @@ capture it.
 from __future__ import annotations  # py3.8: keep PEP 585 / PEP 604 annotations unevaluated
 
 import argparse
+import json
 import re
 import sys
 from pathlib import Path
@@ -131,8 +134,8 @@ def mirror_asymmetry(values: np.ndarray) -> float:
     return float(np.abs(hist - hist[::-1]).sum() / max(int(hist.sum()), 1))
 
 
-def reorient(vertices: np.ndarray, mode: str, flip_y: bool) -> np.ndarray:
-    """Return vertices in the frame the challenge data uses: X = across the
+def reorient(vertices: np.ndarray, mode: str, flip_y: bool) -> tuple[np.ndarray, dict]:
+    """Move the scan into the frame the challenge data uses: X = across the
     arch, Y = front-to-back (the arch direction), Z = occlusal height.
 
     ``auto`` infers that frame from the geometry: the height is the smallest
@@ -142,9 +145,21 @@ def reorient(vertices: np.ndarray, mode: str, flip_y: bool) -> np.ndarray:
     scan can be deeper than it is wide and then the largest extent is the
     across-arch axis. The Y sign (front vs back) cannot be recovered from the
     geometry, hence ``--flip-y``.
+
+    The challenge frame is right-handed. Reordering a right-handed frame's axes
+    can be an odd permutation, which is a reflection: the network would then see
+    a mirrored jaw, and because its input features are the vertex normals, every
+    normal would point into the surface instead of out of it. When the
+    permutation is odd the arch axis is negated instead, which is a proper
+    rotation (its sign is unknown anyway). ``--flip-y`` likewise turns the model
+    by 180 degrees about Z rather than mirroring it.
+
+    Returns the new vertices and the transform (``matrix``, ``offset``) such
+    that ``obj_vertices = matrix @ scan_vertices - offset``.
     """
+    signs = [1.0, 1.0, 1.0]
     if mode == "none":
-        out = vertices.copy()
+        perm = [0, 1, 2]
     elif mode == "auto":
         extents = vertices.max(axis=0) - vertices.min(axis=0)
         small, mid, large = (int(a) for a in np.argsort(extents))
@@ -158,18 +173,32 @@ def reorient(vertices: np.ndarray, mode: str, flip_y: bool) -> np.ndarray:
             arch, across = large, mid
         log(f"auto axes: Y<-{arch} (asym {max(asym_mid, asym_large):.2f}), "
             f"X<-{across} (asym {min(asym_mid, asym_large):.2f}), Z<-{small}")
-        out = vertices[:, [across, arch, small]].copy()
+        perm = [across, arch, small]
     else:
         src = {"x": 0, "y": 1, "z": 2}[mode]
         if src == 1:
-            out = vertices.copy()
+            perm = [0, 1, 2]
         else:
             others = [axis for axis in (0, 1, 2) if axis != src]
-            out = vertices[:, [others[0], src, others[1]]].copy()
+            perm = [others[0], src, others[1]]
+
+    basis = np.zeros((3, 3))
+    for row, column in enumerate(perm):
+        basis[row, column] = 1.0
+    if np.linalg.det(basis) < 0:
+        signs[1] = -1.0
+        log(f"axes {perm} flip handedness, negating Y (arch) so the scan is not mirrored")
+
+    matrix = np.diag(signs) @ basis
     if flip_y:
-        out[:, 1] = -out[:, 1]
-    out -= out.mean(axis=0, keepdims=True)
-    return out
+        matrix = np.diag([-1.0, -1.0, 1.0]) @ matrix
+        log("--flip-y: rotating 180 degrees about Z (front/back swapped)")
+
+    out = vertices @ matrix.T
+    offset = out.mean(axis=0)
+    out -= offset
+    log(f"determinant {np.linalg.det(matrix):+.2f}")
+    return out, {"matrix": matrix.tolist(), "offset": offset.tolist()}
 
 
 def write_obj(path: Path, vertices: np.ndarray, faces: np.ndarray) -> None:
@@ -211,7 +240,9 @@ def main() -> int:
         mesh = mesh.subdivide()
         log(f"subdivided to {len(mesh.vertices)} vertices")
 
-    vertices = reorient(np.asarray(mesh.vertices, dtype=np.float64), args.up_axis, args.flip_y)
+    mesh_source_vertices = len(mesh.vertices)
+    vertices, transform = reorient(np.asarray(mesh.vertices, dtype=np.float64),
+                                   args.up_axis, args.flip_y)
     faces = np.asarray(mesh.faces, dtype=np.int64)
 
     name_jaw = detect_jaw(src)
@@ -219,18 +250,28 @@ def main() -> int:
         jaw = args.jaw
         log(f"jaw={jaw} (forced on the command line, the file name says {name_jaw})")
     else:
+        # The file name is the only reliable signal: an intra-oral scan of the
+        # upper jaw is often trimmed to the arch, and then it has no palate and
+        # looks exactly like a mandible to any geometric test (a trimmed arch
+        # scores 0.0, the same as a lower jaw). The palate test is therefore a
+        # fallback for unnamed files, not a correction for named ones.
         geom_jaw, score, cells = jaw_from_geometry(vertices)
-        if geom_jaw == "unknown":
-            jaw = name_jaw or args.default_jaw
-            log(f"jaw={jaw} (too little of the arch is enclosed to test for a palate; "
-                f"using the file name, which says {name_jaw})")
-        else:
+        if name_jaw:
+            jaw = name_jaw
+            if geom_jaw != "unknown" and geom_jaw != name_jaw:
+                log(f"jaw={jaw} from the file name; the palate test says {geom_jaw} "
+                    f"(occupancy {score:.2f} over {cells} cells), which happens when the "
+                    "arch is trimmed and the palate is missing -- pass --jaw to override")
+            else:
+                log(f"jaw={jaw} from the file name (palate occupancy {score:.2f})")
+        elif geom_jaw != "unknown":
             jaw = geom_jaw
-            note = ""
-            if name_jaw not in (None, jaw):
-                note = (f"; the file name says {name_jaw}, geometry wins "
-                        "(--jaw upper|lower overrides)")
-            log(f"jaw={jaw} (palate occupancy {score:.2f} over {cells} interior cells{note})")
+            log(f"jaw={jaw} from the palate test (occupancy {score:.2f} over {cells} "
+                "cells; no jaw in the file name)")
+        else:
+            jaw = args.default_jaw
+            log(f"jaw={jaw} (default: too little of the arch is enclosed to test for a "
+                "palate and the file name has no jaw)")
 
     case = args.case_name or src.stem
     # upstream does ``basename.split('.')[0].split('_')`` and unpacks exactly two
@@ -241,6 +282,18 @@ def main() -> int:
             case = case[: -len(suffix)]
     obj_path = Path(args.out) / case / f"{case}_{jaw}.obj"
     write_obj(obj_path, vertices, faces)
+
+    # The prediction is per OBJ vertex, in the oriented frame; the meta file lets
+    # the renderer put it back where the scan actually was.
+    meta_path = obj_path.with_suffix(".meta.json")
+    meta_path.write_text(json.dumps({
+        "source": str(src),
+        "jaw": jaw,
+        "vertices": int(len(vertices)),
+        "source_vertices": int(mesh_source_vertices),
+        "matrix": transform["matrix"],
+        "offset": transform["offset"],
+    }), encoding="utf-8")
 
     extent = vertices.max(axis=0) - vertices.min(axis=0)
     log(f"{src.name}: {len(vertices)} vertices, {len(faces)} faces, jaw={jaw}")

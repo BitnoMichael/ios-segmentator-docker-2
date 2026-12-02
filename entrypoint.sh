@@ -212,9 +212,15 @@ for obj in "${objs[@]}"; do
     if [[ "$SPLIT" == "1" ]]; then
         split_args=(--split-dir "${SAVE_PATH}/${stem}_teeth")
     fi
+    # prepare_input.py records the orientation it applied, so the mask can be
+    # written back in the frame of the original scan.
+    meta_args=()
+    meta="${obj%.obj}.meta.json"
+    if [[ -f "$meta" ]]; then meta_args=(--meta "$meta"); fi
     python "${SCRIPT_DIR}/labels_to_mesh.py" \
         --mesh "$obj" --json "$json" \
         --out-ply "${SAVE_PATH}/${stem}_mask.ply" \
+        ${meta_args[@]+"${meta_args[@]}"} \
         ${split_args[@]+"${split_args[@]}"} || { failed=$((failed + 1)); continue; }
     echo "[entrypoint] -> ${SAVE_PATH}/${stem}_mask.ply"
 done

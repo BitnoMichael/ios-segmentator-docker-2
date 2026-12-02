@@ -7,6 +7,10 @@ Outputs:
 * ``--split-dir`` one STL per predicted tooth, named ``<fdi>_<instance>.stl``
   plus a ``classes.txt`` summary.
 
+With ``--meta`` (the sidecar written by ``prepare_input.py``) the meshes are
+written back in the frame of the original scan instead of the oriented frame the
+network works in, so the mask lines up with the scan in a viewer.
+
 FDI labels follow the challenge convention: upper 11-18 / 21-28,
 lower 31-38 / 41-48, 0 = gingiva.
 """
@@ -56,6 +60,9 @@ def main() -> int:
     parser.add_argument("--json", required=True, help="TGN output json")
     parser.add_argument("--out-ply", required=True)
     parser.add_argument("--split-dir", default=None)
+    parser.add_argument("--meta", default=None,
+                        help="prepare_input.py sidecar; move the result back into the "
+                             "frame of the original scan")
     parser.add_argument("--min-faces", type=int, default=1,
                         help="skip tooth instances smaller than this many faces")
     args = parser.parse_args()
@@ -73,6 +80,18 @@ def main() -> int:
             f"prediction has {labels.shape[0]} labels / {instances.shape[0]} instances "
             f"but the mesh has {len(vertices)} vertices"
         )
+
+    if args.meta:
+        meta = json.loads(Path(args.meta).read_text(encoding="utf-8"))
+        if int(meta["vertices"]) != len(vertices):
+            log(f"WARNING: {args.meta} describes {meta['vertices']} vertices but the mesh "
+                f"has {len(vertices)}; writing the oriented frame instead")
+        else:
+            matrix = np.asarray(meta["matrix"], dtype=np.float64)
+            offset = np.asarray(meta["offset"], dtype=np.float64)
+            vertices = (np.linalg.inv(matrix) @ (vertices + offset).T).T
+            mesh.vertices = vertices
+            log(f"restored the scan frame (matrix det {np.linalg.det(matrix):+.2f})")
 
     # Per-face majority label keeps the mesh watertight per tooth.
     face_labels = np.array([majority(labels[f]) for f in faces], dtype=np.int64)
