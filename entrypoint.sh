@@ -13,8 +13,8 @@
 #   <save_path>/<case>_upper_teeth/     one STL per predicted tooth
 #
 # Environment: CASE, SAVE_PATH, OUTPUT_DIR, MODEL (mid|final), JAW (auto|upper|lower),
-#              UP_AXIS (auto|x|y|z|none), FLIP_Y (0|1), SPLIT (0|1), CKPT_DIR,
-#              HF_UPLOAD_REPO, HF_UPLOAD_PATH, HF_TOKEN
+#              UP_AXIS (auto|x|y|z|none), FLIP_Y (0|1), FLIP_ARCH (0|1), SPLIT (0|1),
+#              CKPT_DIR, HF_UPLOAD_REPO, HF_UPLOAD_PATH, HF_TOKEN
 set -euo pipefail
 
 APP_DIR="${APP_DIR:-/app}"
@@ -26,6 +26,7 @@ MODEL="${MODEL:-mid}"
 JAW="${JAW:-auto}"
 UP_AXIS="${UP_AXIS:-auto}"
 FLIP_Y="${FLIP_Y:-0}"
+FLIP_ARCH="${FLIP_ARCH:-0}"
 SPLIT="${SPLIT:-1}"
 JOIN_DISTANCE="${JOIN_DISTANCE:-1.5}"
 MIN_FACES="${MIN_FACES:-150}"
@@ -55,6 +56,8 @@ Options:
                      Y along it, Z height); auto returns the smallest extent to
                      Z and picks the less symmetric axis as the arch direction
   --flip-y           mirror the arch direction (swaps quadrant numbering)
+  --flip-arch        rotate 180 deg about the arch axis (upper -> lower-like);
+                     needed for some upper scans with braces / trimmed arches
   --no-split         do not write per-tooth STL files
   --join-distance MM merge instances of one FDI closer than this (default 1.5)
   --min-faces N      drop tooth pieces with fewer faces (default 150)
@@ -76,6 +79,7 @@ while [[ $# -gt 0 ]]; do
         --jaw) JAW="$2"; shift 2 ;;
         --up-axis|--up_axis) UP_AXIS="$2"; shift 2 ;;
         --flip-y|--flip_y) FLIP_Y=1; shift ;;
+        --flip-arch|--flip_arch) FLIP_ARCH=1; shift ;;
         --no-split|--no_split) SPLIT=0; shift ;;
         --split) SPLIT=1; shift ;;
         --join-distance|--join_distance) JOIN_DISTANCE="$2"; shift 2 ;;
@@ -98,6 +102,7 @@ case "$MODEL" in
 esac
 case "$JAW" in auto|upper|lower) ;; *) die "--jaw expects auto|upper|lower, got: $JAW" ;; esac
 [[ "$FLIP_Y" == "0" || "$FLIP_Y" == "1" ]] || die "FLIP_Y expects 0 or 1, got: $FLIP_Y"
+[[ "$FLIP_ARCH" == "0" || "$FLIP_ARCH" == "1" ]] || die "FLIP_ARCH expects 0 or 1, got: $FLIP_ARCH"
 
 [[ -f "$MODEL_SCRIPT" ]] || die "inference script not found: $MODEL_SCRIPT"
 
@@ -167,6 +172,7 @@ echo "[entrypoint] output : $SAVE_PATH"
 # --- convert every scan to the expected OBJ layout --------------------------------
 flip_args=()
 if [[ "$FLIP_Y" == "1" ]]; then flip_args+=(--flip-y); fi
+if [[ "$FLIP_ARCH" == "1" ]]; then flip_args+=(--flip-arch); fi
 
 objs=()
 for scan in "${scan_list[@]}"; do

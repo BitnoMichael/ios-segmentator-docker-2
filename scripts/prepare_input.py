@@ -134,7 +134,8 @@ def mirror_asymmetry(values: np.ndarray) -> float:
     return float(np.abs(hist - hist[::-1]).sum() / max(int(hist.sum()), 1))
 
 
-def reorient(vertices: np.ndarray, mode: str, flip_y: bool) -> tuple[np.ndarray, dict]:
+def reorient(vertices: np.ndarray, mode: str, flip_y: bool,
+              flip_arch: bool = False) -> tuple[np.ndarray, dict]:
     """Move the scan into the frame the challenge data uses: X = across the
     arch, Y = front-to-back (the arch direction), Z = occlusal height.
 
@@ -194,6 +195,16 @@ def reorient(vertices: np.ndarray, mode: str, flip_y: bool) -> tuple[np.ndarray,
         matrix = np.diag([-1.0, -1.0, 1.0]) @ matrix
         log("--flip-y: rotating 180 degrees about Z (front/back swapped)")
 
+    if flip_arch:
+        # Rotate 180 degrees about the arch axis (Y in the reoriented frame).
+        # This flips the across-arch (X) and the occlusal height (Z) axes, i.e.
+        # it turns an upper jaw into a lower-like orientation (teeth pointing
+        # up). Some upper scans (braces / trimmed arches) only segment cleanly
+        # in that orientation; see the warning printed for upper jaws.
+        matrix = np.diag([-1.0, 1.0, -1.0]) @ matrix
+        log("--flip-arch: rotating 180 degrees about the arch (Y) axis "
+            "(upper -> lower-like orientation)")
+
     out = vertices @ matrix.T
     offset = out.mean(axis=0)
     out -= offset
@@ -227,6 +238,11 @@ def main() -> int:
     parser.add_argument("--up-axis", default="auto", choices=["auto", "x", "y", "z", "none"],
                         help="which source axis should become Y (the arch direction)")
     parser.add_argument("--flip-y", action="store_true", help="mirror the arch direction")
+    parser.add_argument("--flip-arch", action="store_true",
+                        help="rotate 180 degrees about the arch (Y) axis, turning an "
+                             "upper jaw into a lower-like orientation (teeth pointing "
+                             "up). Needed for some upper scans with braces / trimmed "
+                             "arches; try it if a plain upper segments poorly")
     args = parser.parse_args()
 
     src = Path(args.input)
@@ -244,7 +260,7 @@ def main() -> int:
 
     mesh_source_vertices = len(mesh.vertices)
     vertices, transform = reorient(np.asarray(mesh.vertices, dtype=np.float64),
-                                   args.up_axis, args.flip_y)
+                                   args.up_axis, args.flip_y, args.flip_arch)
     faces = np.asarray(mesh.faces, dtype=np.int64)
 
     name_jaw = detect_jaw(src)
@@ -278,6 +294,11 @@ def main() -> int:
                 f"test ({cells} interior cells, occupancy {score:.2f}) says which jaw this "
                 "is, and every label is now shifted by 20 for a lower jaw. Rename the "
                 "file to *_upper/*_lower or pass --jaw upper|lower.")
+
+    if jaw == "upper" and not args.flip_arch:
+        log("NOTE: upper jaw. If the resulting mask is scattered (labels not in arch "
+            "order), re-run with --flip-arch: some upper scans (braces / trimmed "
+            "arches) only segment cleanly in a lower-like orientation.")
 
     case = args.case_name or src.stem
     # upstream does ``basename.split('.')[0].split('_')`` and unpacks exactly two
