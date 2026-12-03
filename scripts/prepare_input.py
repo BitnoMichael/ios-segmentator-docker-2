@@ -220,7 +220,9 @@ def main() -> int:
                         help="jaw of the scan; 'auto' decides from the geometry "
                              "(the palate closes the arch), then from the file name, "
                              "then from --default-jaw")
-    parser.add_argument("--default-jaw", default="upper", choices=["upper", "lower"])
+    parser.add_argument("--default-jaw", default="upper", choices=["upper", "lower"],
+                        help="jaw to assume when neither the file name nor the geometry "
+                             "says it; a warning is logged in that case")
     parser.add_argument("--case-name", default=None, help="override the case directory name")
     parser.add_argument("--up-axis", default="auto", choices=["auto", "x", "y", "z", "none"],
                         help="which source axis should become Y (the arch direction)")
@@ -270,8 +272,12 @@ def main() -> int:
                 "cells; no jaw in the file name)")
         else:
             jaw = args.default_jaw
-            log(f"jaw={jaw} (default: too little of the arch is enclosed to test for a "
-                "palate and the file name has no jaw)")
+            # A wrong jaw silently shifts every label by 20 (11-28 vs 31-48), which
+            # looks like a broken prediction, so make it impossible to miss.
+            log(f"WARNING: jaw={jaw} is a guess -- neither the file name nor the palate "
+                f"test ({cells} interior cells, occupancy {score:.2f}) says which jaw this "
+                "is, and every label is now shifted by 20 for a lower jaw. Rename the "
+                "file to *_upper/*_lower or pass --jaw upper|lower.")
 
     case = args.case_name or src.stem
     # upstream does ``basename.split('.')[0].split('_')`` and unpacks exactly two
